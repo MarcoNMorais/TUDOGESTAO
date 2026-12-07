@@ -64,4 +64,6 @@ async function refreshPublicApplications(){if(dialog.open||document.hidden)retur
 setInterval(refreshPublicApplications,15000);window.addEventListener('focus',refreshPublicApplications);
 window.RHAdmin={getDB:()=>db,refresh:async()=>{db=await(await fetch('/api/state')).json();renderTable();renderJobs();}};
 await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/companies.js';s.onload=resolve;s.onerror=()=>reject(Error('Falha ao carregar Empresas.'));document.head.append(s);});
+await new Promise(resolve=>{if(window.RHCompanies)return resolve();window.addEventListener('rh-companies-ready',resolve,{once:true});});
+await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='/panel-routes.js';script.onload=resolve;script.onerror=()=>reject(Error('Falha ao carregar a navegação.'));document.head.append(script);});
 })().catch(e=>alert('Não foi possível carregar a gestão: '+e.message));

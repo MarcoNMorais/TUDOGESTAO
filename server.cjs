@@ -57,7 +57,8 @@ try{
  if(req.method==='POST'){
   const requestOrigin=req.headers.origin,allowed=production?origins.includes(requestOrigin)&&new URL(requestOrigin).host===req.headers.host:requestOrigin===`http://${req.headers.host}`;
   if(!allowed)return send(403,{error:'Origem inválida.'});
-  let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:url.pathname==='/api/public/candidatura'?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:['/api/public/candidatura','/api/candidates/create'].includes(url.pathname)?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  if(require('./manual-candidates.cjs')({url,input,admin,state,data,dataDir,save:saveState,send}))return;
   if(publicJobs.handlePost({req,url,input,state,data,dataDir,save:saveState,send,clientIp}))return;
   if(url.pathname==='/api/login'){
    const ip=clientIp(req),now=Date.now(),recent=(loginAttempts.get(ip)||[]).filter(t=>now-t<5*60*1000);if(recent.length>=15)return send(429,{error:'Muitas tentativas. Aguarde alguns minutos e tente novamente.'});loginAttempts.set(ip,[...recent,now]);

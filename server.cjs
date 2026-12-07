@@ -34,11 +34,12 @@ function findShare(key){for(const job of state.jobs){const share=(job.shares||[]
 const server=http.createServer(async(req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');const url=new URL(req.url,'http://localhost');const send=(status,value,type='application/json')=>{res.writeHead(status,{'Content-Type':type+'; charset=utf-8'});res.end(type==='application/json'?JSON.stringify(value):value);};
 try{
  const session=getSession(req),admin=!!session;
+ if(req.method==='GET'&&require('./evaluation-insights.cjs').handle({req,url,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
  if(req.method==='GET'&&require('./candidate-unification.cjs').handle({req,url,admin,state,data,save:saveState,send}))return;
  if(publicJobs.handleGet({req,url,admin,state,dataDir,send,res,root}))return;
  if(admin&&req.method==='GET'&&url.pathname==='/api/public-candidates')return send(200,{revision:state._revision||0,candidates:data.candidates.filter(c=>(state.publicCandidates||[]).some(p=>p.id===c.id)||state.candidateOverrides?.[c.id]),mergedCandidateIds:state.mergedCandidateIds||[],state});
  if(url.pathname==='/oauth/gmail/callback'&&req.method==='GET'){
-  try{await gmail.finish(url,server.address().port,sid=>{const s=sessions.get(sid);return !!s&&s.expires>Date.now();});return send(200,'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Gmail conectado</title><body><h1>Gmail conectado</h1><p>A conta foi conectada para leitura.</p><p><a href="/">Voltar ao painel</a></p></body></html>','text/html');}catch(e){return send(400,e.message,'text/plain');}
+  try{await gmail.finish(url,server.address().port,sid=>{const s=sessions.get(sid);return !!s&&s.expires>Date.now();});return send(200,'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Gmail conectado</title><body><h1>Gmail conectado</h1><p>A conta foi conectada para leitura e envio dos lembretes de avaliação autorizados.</p><p><a href="/">Voltar ao painel</a></p></body></html>','text/html');}catch(e){return send(400,e.message,'text/plain');}
  }
  if(url.pathname==='/Login'||url.pathname==='/Login/')return send(200,fs.readFileSync(path.join(root,'login.html')),'text/html');
  if(url.pathname==='/login.js')return send(200,fs.readFileSync(path.join(root,'login.js')),'text/javascript');
@@ -60,6 +61,7 @@ try{
   const requestOrigin=req.headers.origin,allowed=production?origins.includes(requestOrigin)&&new URL(requestOrigin).host===req.headers.host:requestOrigin===`http://${req.headers.host}`;
   if(!allowed)return send(403,{error:'Origem inválida.'});
   let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:['/api/public/candidatura','/api/candidates/create'].includes(url.pathname)?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  if(require('./evaluation-insights.cjs').handle({req,url,input,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
   if(require('./candidate-unification.cjs').handle({req,url,input,admin,state,data,save:saveState,send}))return;
   if(require('./manual-candidates.cjs')({url,input,admin,state,data,dataDir,save:saveState,send}))return;
   if(publicJobs.handlePost({req,url,input,state,data,dataDir,save:saveState,send,clientIp}))return;
@@ -132,7 +134,7 @@ try{
   if(url.pathname==='/api/state'){
    if((input._revision||0)!==(state._revision||0))return send(409,{error:'Os dados foram alterados por outra pessoa. Atualize a página e tente novamente.'});
    if(!input.people||!Array.isArray(input.jobs)||!Array.isArray(input.companies)||!Array.isArray(input.roles))return send(400,{error:'Dados inválidos.'});
-   for(const field of ['candidateOverrides','mergedCandidateIds','candidateMergeHistory'])if(state[field]!==undefined)input[field]=structuredClone(state[field]);
+   for(const field of ['candidateOverrides','mergedCandidateIds','candidateMergeHistory','evaluationReminders'])if(state[field]!==undefined)input[field]=structuredClone(state[field]);
    input.publicCandidates=structuredClone(state.publicCandidates||[]);
    input.deletedJobIds=state.deletedJobIds||[];
    input.jobs=input.jobs.filter(j=>!input.deletedJobIds.includes(j.id));
@@ -155,7 +157,9 @@ try{
  if(url.pathname==='/api/state')return send(200,state);
  const panelPaths=['/candidatos','/criarselecao','/vagasabertas','/vagasfechadas','/admin','/admin/conferencia','/admin/dadosfalta','/adm/unificar'];
  const panelPath=url.pathname.replace(/\/$/,'').toLowerCase();
- const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
+ const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/evaluation-dashboard.js':'evaluation-dashboard.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
  send(404,{error:'Página não encontrada.'});
 }catch(e){console.error(e.message);send(500,{error:'Não foi possível concluir. Tente novamente.'});}});
 server.listen(Number(process.env.PORT)||3210,production?'0.0.0.0':'127.0.0.1',()=>{if(production){console.log('Sistema iniciado na porta '+server.address().port);return;}const link=`http://localhost:${server.address().port}/Login`;fs.writeFileSync(process.env.RH_ACCESS_FILE||path.join(root,'access.txt'),link);if(!process.env.RH_ACCESS_FILE)require('./link-panel.cjs')(link);console.log('Login: '+link);console.log('Consulta pública: http://localhost:'+server.address().port+'/Consulta');});
+
+if(production){const run=()=>require('./evaluation-insights.cjs').reminders({getState:()=>state,save:saveState,sendMail:gmail.sendReminder,canSend:gmail.canSend}).catch(()=>console.error('Falha ao verificar lembretes de avaliação.'));setTimeout(run,15000).unref();setInterval(run,15*60*1000).unref();}

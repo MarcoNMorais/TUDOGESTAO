@@ -23,10 +23,10 @@ function sync(state,data){
 module.exports={sync,due,validDate,schema,async handle({req,url,input,admin,state,data,save,send}){
  const pathname=url.pathname;
  if(req.method==='GET'&&/^\/Avaliacao\/[a-f0-9]{48}$/.test(pathname)){
-  const e=state.evaluations.find(e=>e.token===pathname.split('/').at(-1)&&!e.revokedAt);if(!e)send(404,'Link indisponível ou desativado.','text/plain');else send(200,fs.readFileSync(path.join(__dirname,'evaluation.html')),'text/html');return true;
+  const e=state.evaluations.find(e=>e.token===pathname.split('/').at(-1)&&!e.revokedAt&&!e.linkDeletedAt);if(!e)send(404,'Link indisponível ou desativado.','text/plain');else send(200,fs.readFileSync(path.join(__dirname,'evaluation.html')),'text/html');return true;
  }
  if(pathname.startsWith('/api/evaluation/')){
-  const token=pathname.split('/').at(-1),e=state.evaluations.find(e=>e.token===token&&!e.revokedAt);if(!e){send(404,{error:'Link indisponível ou desativado.'});return true;}
+  const token=pathname.split('/').at(-1),e=state.evaluations.find(e=>e.token===token&&!e.revokedAt&&!e.linkDeletedAt);if(!e){send(404,{error:'Link indisponível ou desativado.'});return true;}
   if(req.method==='GET'){send(200,{period:e.period,dueDate:e.dueDate,snapshot:e.snapshot,schema:e.schema,submittedAt:e.submittedAt||null});return true;}
   if(req.method==='POST'){
    if(e.submittedAt){send(409,{error:'Esta avaliação já foi enviada e está registrada.'});return true;}
@@ -66,7 +66,7 @@ module.exports={sync,due,validDate,schema,async handle({req,url,input,admin,stat
   const c=data.candidates.find(c=>c.id===input.candidateId),name=c?.name||clean(input.name,200),role=clean(input.role,200);if(!name||!role){send(400,{error:'Informe o funcionário e a função.'});return true;}
   if(!h&&c&&next.hires.some(h=>h.companyId===co.id&&h.candidateId===c.id&&h.admissionDate===input.admissionDate)){send(409,{error:'Este contratado já está cadastrado nesta empresa e admissão.'});return true;}
   const fields={role,admissionDate:input.admissionDate,phone:clean(input.phone,100),unit:clean(input.unit,200),sector:clean(input.sector,200),education:clean(input.education,200),course:clean(input.course,200)};
-  if(h){if(h.companyId!==co.id){send(400,{error:'Edite o contratado na empresa de origem.'});return true;}if(h.admissionDate!==fields.admissionDate){for(const e of next.evaluations.filter(e=>e.hireId===h.id&&!e.submittedAt&&!e.revokedAt))e.revokedAt=new Date().toISOString();}Object.assign(h,fields);const j=next.jobs.find(j=>j.id===h.jobId),m=j?.members.find(m=>m.id===h.candidateId);if(m)m.admissionDate=h.admissionDate;h.history.push(event('updated','Cadastro do contratado atualizado'));co.history.push(event('updated','Dados de '+h.name+' atualizados'));}
+  if(h){if(h.companyId!==co.id){send(400,{error:'Edite o contratado na empresa de origem.'});return true;}if(h.admissionDate!==fields.admissionDate){for(const e of next.evaluations.filter(e=>e.hireId===h.id&&!e.submittedAt&&!e.revokedAt&&!e.linkDeletedAt))e.revokedAt=new Date().toISOString();}Object.assign(h,fields);const j=next.jobs.find(j=>j.id===h.jobId),m=j?.members.find(m=>m.id===h.candidateId);if(m)m.admissionDate=h.admissionDate;h.history.push(event('updated','Cadastro do contratado atualizado'));co.history.push(event('updated','Dados de '+h.name+' atualizados'));}
   else{h={id:crypto.randomUUID(),candidateId:c?.id||'manual-'+crypto.randomUUID(),companyId:co.id,name,...fields,createdAt:new Date().toISOString(),history:[event('hired','Contratação adicionada manualmente')]};next.hires.push(h);co.history.push(event('hired',name+' adicionado(a) como contratado(a)'));}
   save(next);send(200,{hire:h});return true;
  }

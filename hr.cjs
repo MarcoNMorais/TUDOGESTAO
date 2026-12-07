@@ -46,8 +46,18 @@ module.exports={sync,due,validDate,schema,async handle({req,url,input,admin,stat
   const name=clean(input.name,200);if(!name){send(400,{error:'Informe o nome da empresa.'});return true;}
   let co=next.companyProfiles.find(c=>c.id===input.id);if(input.id&&!co){send(404,{error:'Empresa não encontrada.'});return true;}
   if(next.companyProfiles.some(c=>c.id!==co?.id&&key(c.name)===key(name))){send(409,{error:'Esta empresa já está cadastrada.'});return true;}
+  let logo=co?.logo||'';
+  if(Object.hasOwn(input,'logo')){
+   if(input.logo==='')logo='';else {
+    const match=typeof input.logo==='string'&&input.logo.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/);
+    if(!match||match[2].length>700000){send(400,{error:'A imagem deve ser PNG ou JPEG de até 500 KB.'});return true;}
+    const bytes=Buffer.from(match[2],'base64');const png=bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));const jpg=bytes.subarray(0,3).equals(Buffer.from('ffd8ff','hex'));
+    if(bytes.length>500*1024||!(match[1]==='png'?png:jpg)){send(400,{error:'Imagem inválida. Envie PNG ou JPEG de até 500 KB.'});return true;}
+    logo=input.logo;
+   }
+  }
   const fields=Object.fromEntries(['responsible','phone','email','cnpj','address','notes'].map(k=>[k,clean(input[k],k==='notes'?4000:300)]));
-  if(!co){co={id:crypto.randomUUID(),name,...fields,history:[event('created','Empresa cadastrada')]};next.companyProfiles.push(co);}else{for(const j of next.jobs)if(j.companyId===co.id||key(j.company)===key(co.name))j.company=name;Object.assign(co,{name,...fields});co.history.push(event('updated','Informações da empresa atualizadas'));}
+  if(!co){co={id:crypto.randomUUID(),name,...fields,logo,history:[event('created','Empresa cadastrada')]};next.companyProfiles.push(co);}else{for(const j of next.jobs)if(j.companyId===co.id||key(j.company)===key(co.name))j.company=name;Object.assign(co,{name,...fields,logo});co.history.push(event('updated','Informações da empresa atualizadas'));}
   next.companies=next.companyProfiles.map(c=>c.name);save(next);send(200,{company:co});return true;
  }
  if(pathname==='/api/hire'){

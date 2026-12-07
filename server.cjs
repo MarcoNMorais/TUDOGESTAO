@@ -2,6 +2,7 @@ const http=require('http'),fs=require('fs'),crypto=require('crypto'),path=requir
 const identity=require('./identity.js');
 const hr=require('./hr.cjs');
 const gmail=require('./gmail-sync.cjs');
+const publicJobs=require('./public-jobs.cjs');
 const root=__dirname, dataDir=process.env.RH_DATA_DIR||root, candidatesFile=process.env.RH_CANDIDATES_FILE||path.join(dataDir,'candidates.json');
 let data=JSON.parse(fs.readFileSync(candidatesFile));
 const stateFile=process.env.RH_STATE_FILE||path.join(dataDir,'state.json');
@@ -14,6 +15,9 @@ for(const origin of origins){const u=new URL(origin);if(u.origin!==origin||u.pro
 if(!fs.existsSync(authFile))throw Error('Arquivo de usuários ausente. Execute provision-users.cjs uma vez com RH_BOOTSTRAP_PASSWORD configurada.');
 const users=JSON.parse(fs.readFileSync(authFile,'utf8')).users;
 let state=fs.existsSync(stateFile)?JSON.parse(fs.readFileSync(stateFile)):{people:{},jobs:[],companies:[],roles:data.roleOptions||[]};
+if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidatesFile,'state.json':stateFile,'auth.json':authFile});
+publicJobs.mergeCandidates(data,state);
+console.log('Dados carregados: '+data.candidates.length+' candidatos, '+state.jobs.length+' selecoes.');
 const beforeMigration=JSON.stringify(state);hr.sync(state,data);if(JSON.stringify(state)!==beforeMigration){if(fs.existsSync(stateFile))fs.copyFileSync(stateFile,stateFile+'.before-companies.bak');fs.writeFileSync(stateFile,JSON.stringify(state,null,2));}
 const attempts=new Map();
 const clientIp=req=>production&&net.isIP(req.headers['cf-connecting-ip']||'')?req.headers['cf-connecting-ip']:(req.socket.remoteAddress||'local');
@@ -29,6 +33,8 @@ function findShare(key){for(const job of state.jobs){const share=(job.shares||[]
 const server=http.createServer(async(req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');const url=new URL(req.url,'http://localhost');const send=(status,value,type='application/json')=>{res.writeHead(status,{'Content-Type':type+'; charset=utf-8'});res.end(type==='application/json'?JSON.stringify(value):value);};
 try{
  const session=getSession(req),admin=!!session;
+ if(publicJobs.handleGet({req,url,admin,state,dataDir,send,res,root}))return;
+ if(admin&&req.method==='GET'&&url.pathname==='/api/public-candidates')return send(200,{revision:state._revision||0,candidates:state.publicCandidates||[],state});
  if(url.pathname==='/oauth/gmail/callback'&&req.method==='GET'){
   try{await gmail.finish(url,server.address().port,sid=>{const s=sessions.get(sid);return !!s&&s.expires>Date.now();});return send(200,'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Gmail conectado</title><body><h1>Gmail conectado</h1><p>A conta foi conectada para leitura.</p><p><a href="/">Voltar ao painel</a></p></body></html>','text/html');}catch(e){return send(400,e.message,'text/plain');}
  }
@@ -46,12 +52,13 @@ try{
   const found=findShare(url.pathname.split('/').at(-1));if(!found)return send(404,{error:'Este link não está disponível ou foi desativado.'});
   const {job,share}=found;
   const candidates=job.members.filter(m=>share.stages.includes(m.stage)).flatMap(m=>{const c=data.candidates.find(c=>c.id===m.id);if(!c)return [];return [{name:c.name,city:c.city,phones:identity.profile(c,state.people[c.id]).phones,emails:c.emails||[],interview:{date:m.date||'',stage:m.stage,notes:m.notes||'',feedback:m.feedback||'',history:(m.history||[]).map(h=>({stage:h.stage,at:h.at}))}}];});
-  return send(200,{role:job.role,company:job.company,closed:job.closed,stages:share.stages,candidates});
+  const company=state.companyProfiles.find(c=>c.id===job.companyId);return send(200,{role:job.role,company:job.company,companyLogo:company?.logo||'',closed:job.closed,stages:share.stages,candidates});
  }
  if(req.method==='POST'){
   const requestOrigin=req.headers.origin,allowed=production?origins.includes(requestOrigin)&&new URL(requestOrigin).host===req.headers.host:requestOrigin===`http://${req.headers.host}`;
   if(!allowed)return send(403,{error:'Origem inválida.'});
-  let body='';const limit=url.pathname==='/api/import'&&admin?35000000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:url.pathname==='/api/public/candidatura'?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  if(publicJobs.handlePost({req,url,input,state,data,dataDir,save:saveState,send,clientIp}))return;
   if(url.pathname==='/api/login'){
    const ip=clientIp(req),now=Date.now(),recent=(loginAttempts.get(ip)||[]).filter(t=>now-t<5*60*1000);if(recent.length>=15)return send(429,{error:'Muitas tentativas. Aguarde alguns minutos e tente novamente.'});loginAttempts.set(ip,[...recent,now]);
    const password=typeof input.password==='string'?input.password:'';if(password.length>200)return send(401,{error:'Usuário ou senha incorretos.'});
@@ -97,7 +104,7 @@ try{
   }
   if(url.pathname==='/api/gmail/sync'){
    if(gmailUpdating)return send(409,{error:'Já existe uma atualização em andamento.'});
-   gmailUpdating=true;try{const result=await gmail.update(data);const temp=candidatesFile+'.gmail-sync.tmp';fs.copyFileSync(candidatesFile,candidatesFile+'.before-sync.bak');fs.writeFileSync(temp,JSON.stringify(result.data));fs.renameSync(temp,candidatesFile);data=result.data;return send(200,result.summary);}catch(e){return send(400,{error:e.message||'Não foi possível atualizar os candidatos.'});}finally{gmailUpdating=false;}
+   gmailUpdating=true;try{const result=await gmail.update(data);const temp=candidatesFile+'.gmail-sync.tmp';fs.copyFileSync(candidatesFile,candidatesFile+'.before-sync.bak');const diskData=structuredClone(result.data),publicIds=new Set((state.publicCandidates||[]).map(c=>c.id));diskData.candidates=diskData.candidates.filter(c=>!publicIds.has(c.id));fs.writeFileSync(temp,JSON.stringify(diskData));fs.renameSync(temp,candidatesFile);data=result.data;publicJobs.mergeCandidates(data,state);return send(200,result.summary);}catch(e){return send(400,{error:e.message||'Não foi possível atualizar os candidatos.'});}finally{gmailUpdating=false;}
   }
   if(url.pathname==='/api/jobs/delete'){
    const next=structuredClone(state),job=next.jobs.find(j=>j.id===input.jobId);
@@ -121,6 +128,7 @@ try{
   if(url.pathname==='/api/state'){
    if((input._revision||0)!==(state._revision||0))return send(409,{error:'Os dados foram alterados por outra pessoa. Atualize a página e tente novamente.'});
    if(!input.people||!Array.isArray(input.jobs)||!Array.isArray(input.companies)||!Array.isArray(input.roles))return send(400,{error:'Dados inválidos.'});
+   input.publicCandidates=structuredClone(state.publicCandidates||[]);
    input.deletedJobIds=state.deletedJobIds||[];
    input.jobs=input.jobs.filter(j=>!input.deletedJobIds.includes(j.id));
    for(const p of Object.values(input.people)){

@@ -13,11 +13,7 @@ function publicJob(job,state) {
   return {id:job.id, role:job.role, city:job.city || '', deadline:job.deadline,
     company:job.showCompany ? job.company : '', logo:job.showCompany ? (company?.logo||'') : '', description:job.showDescription ? (job.description || '') : ''};
 }
-function mergeCandidates(data,state) {
-  const publicCandidates = state.publicCandidates || [];
-  const ids = new Set(publicCandidates.map(c => c.id));
-  data.candidates = data.candidates.filter(c => !ids.has(c.id)).concat(publicCandidates);
-}
+function mergeCandidates(data,state) { require('./candidate-unification.cjs').apply(data,state); }
 function handleGet({req,url,admin,state,dataDir,send,res,root}) {
   if (req.method !== 'GET') return false;
   if (['/vagas','/vagas/','/vaga','/vaga/'].includes(url.pathname.toLowerCase())) {
@@ -56,10 +52,11 @@ function handlePost({req,url,input,state,data,dataDir,save,send,clientIp}) {
   const bytes=Buffer.from(input.resume,'base64');
   if(bytes.length<8||bytes.length>5*1024*1024||bytes.subarray(0,5).toString()!=='%PDF-'){send(400,{error:'Envie um arquivo PDF válido de até 5 MB.'});return true;}
   const resumeId=crypto.randomBytes(16).toString('hex'), id='P'+crypto.randomUUID(), at=new Date().toISOString(), date=at.slice(0,10);
-  const candidate={id,name,nameSource:'Candidatura pelo site',birthDate:input.birthDate,emails:[email],senders:[email],phones:[phone],city,education:[],declared:[job.role],suggested:[],documents:[{filename:'Currículo enviado.pdf',text:'',status:'pending',ocr:false,index:0,date}],kind:'Currículo',notes:['Cadastro enviado pelo candidato.'],history:[{id:'public-'+resumeId,date,subject:'Candidatura: '+job.role,sender:email,body:'Candidatura enviada pelo site.',url:''}],sent:1,first:date,last:date,years:[date.slice(0,4)],review:true,resumeId};
+  const candidate={id,name,source:'site',nameSource:'Candidatura pelo site',birthDate:input.birthDate,emails:[email],senders:[email],phones:[phone],city,education:[],declared:[job.role],suggested:[],documents:[{filename:'Currículo enviado.pdf',text:'',status:'pending',ocr:false,index:0,date}],kind:'Currículo',notes:['Cadastro enviado pelo candidato.'],history:[{id:'public-'+resumeId,date,subject:'Candidatura: '+job.role,sender:email,body:'Candidatura enviada pelo site.',url:''}],sent:1,first:date,last:date,years:[date.slice(0,4)],review:true,resumeId};
   const next=structuredClone(state), target=next.jobs.find(j=>j.id===job.id);
   next.publicCandidates ||= []; next.publicCandidates.push(candidate);
   target.members.push({id,stage:'Em seleção',history:[{stage:'Em seleção',at}],appliedAt:at});
+  require('./candidate-unification.cjs').autoIncoming(next,data,candidate);
   const directory=path.join(dataDir,'curriculos'), filename=path.join(directory,resumeId+'.pdf');
   fs.mkdirSync(directory,{recursive:true,mode:0o700});
   try {fs.writeFileSync(filename,bytes,{flag:'wx',mode:0o600});save(next);} catch(e) {try{fs.unlinkSync(filename);}catch{} throw e;}

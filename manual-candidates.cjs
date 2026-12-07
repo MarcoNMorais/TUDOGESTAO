@@ -9,6 +9,7 @@ module.exports=function({url,input,admin,state,data,dataDir,save,send}){
  const at=new Date().toISOString(),date=at.slice(0,10),id='M'+crypto.randomUUID(),education=text(input.education,300),role=text(input.role,200),experience=text(input.experience,10000),notes=text(input.notes,5000);
  const c={id,name,nameSource:'Cadastro manual pela equipe',source:'site',registrationMethod:'manual',birthDate,emails:[email],senders:[],phones:[phone],city,education:education?[education]:[],declared:role?[role]:[],suggested:[],documents:resumeId?[{filename:'Currículo.pdf',text:'',status:'pending',ocr:false,index:0,date}]:[],kind:'Cadastro manual',notes:[experience?'Experiência profissional: '+experience:'',notes].filter(Boolean),history:[{id:'manual-'+id,date,subject:'Cadastro manual',sender:'Equipe Gestão RH',body:[experience,notes].filter(Boolean).join('\n'),url:''}],sent:1,first:date,last:date,years:[date.slice(0,4)],review:false,...(resumeId?{resumeId}:{})};
  const next=structuredClone(state);next.publicCandidates??=[];next.publicCandidates.push(c);
+ const canonical=require('./candidate-unification.cjs').autoIncoming(next,data,c);
  let filename;try{if(bytes){const dir=path.join(dataDir,'curriculos');fs.mkdirSync(dir,{recursive:true,mode:0o700});filename=path.join(dir,resumeId+'.pdf');fs.writeFileSync(filename,bytes,{flag:'wx',mode:0o600});}save(next);}catch(e){if(filename)try{fs.unlinkSync(filename);}catch{}throw e;}
- data.candidates.push(c);send(200,{ok:true,candidate:c});return true;
+ data.candidates.push(c);require('./candidate-unification.cjs').apply(data,next);send(200,{ok:true,candidate:data.candidates.find(x=>x.id===canonical.id),mergedCandidateIds:next.mergedCandidateIds||[]});return true;
 };

@@ -8,3 +8,6 @@ tmp
 *.log
 access.txt
 .git
+
+forms-data.json
+forms-data.json.*

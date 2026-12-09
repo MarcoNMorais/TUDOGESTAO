@@ -1,5 +1,5 @@
 (()=>{
- const routes={overview:'/',candidates:'/Candidatos',newJob:'/CriarSelecao',openJobs:'/VagasAbertas',closedJobs:'/VagasFechadas',companies:'/Empresas',admin:'/admin',quality:'/admin/conferencia',dataIssues:'/admin/Dadosfalta',unify:'/adm/unificar'};
+ const routes={overview:'/',candidates:'/Candidatos',newJob:'/CriarSelecao',openJobs:'/VagasAbertas',closedJobs:'/VagasFechadas',companies:'/Empresas',admin:'/admin',quality:'/admin/conferencia',dataIssues:'/admin/Dadosfalta',unify:'/adm/unificar',forms:'/Formularios'};
  const key=p=>p.replace(/\/$/,'').toLowerCase()||'/';
  const routeView=p=>Object.keys(routes).find(v=>key(routes[v])===key(p))||'overview';
  const nav=document.querySelector('.nav');

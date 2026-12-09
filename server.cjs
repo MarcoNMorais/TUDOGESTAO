@@ -20,6 +20,8 @@ if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidate
 publicJobs.mergeCandidates(data,state);
 console.log('Dados carregados: '+data.candidates.length+' candidatos, '+state.jobs.length+' selecoes.');
 const beforeMigration=JSON.stringify(state);hr.sync(state,data);if(JSON.stringify(state)!==beforeMigration){if(fs.existsSync(stateFile))fs.copyFileSync(stateFile,stateFile+'.before-companies.bak');fs.writeFileSync(stateFile,JSON.stringify(state,null,2));}
+if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidatesFile,'state.json':stateFile,'auth.json':authFile,...(fs.existsSync(path.join(dataDir,'forms-data.json'))?{'forms-data.json':path.join(dataDir,'forms-data.json')}:{})},'antes-formularios-codigo-20261209');
+const formService=require('./forms.cjs').createService({dataDir,getState:()=>state,root});
 const attempts=new Map();
 const clientIp=req=>production&&net.isIP(req.headers['cf-connecting-ip']||'')?req.headers['cf-connecting-ip']:(req.socket.remoteAddress||'local');
 const loginAttempts=new Map(),sessions=new Map(),dummySalt=crypto.randomBytes(16);
@@ -34,6 +36,7 @@ function findShare(key){for(const job of state.jobs){const share=(job.shares||[]
 const server=http.createServer(async(req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');const url=new URL(req.url,'http://localhost');const send=(status,value,type='application/json')=>{res.writeHead(status,{'Content-Type':type+'; charset=utf-8'});res.end(type==='application/json'?JSON.stringify(value):value);};
 try{
  const session=getSession(req),admin=!!session;
+ if(req.method==='GET'&&formService.handle({req,url,admin,send,clientIp}))return;
  if(req.method==='GET'&&require('./evaluation-insights.cjs').handle({req,url,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
  if(req.method==='GET'&&require('./candidate-unification.cjs').handle({req,url,admin,state,data,save:saveState,send}))return;
  if(publicJobs.handleGet({req,url,admin,state,dataDir,send,res,root}))return;
@@ -61,6 +64,7 @@ try{
   const requestOrigin=req.headers.origin,allowed=production?origins.includes(requestOrigin)&&new URL(requestOrigin).host===req.headers.host:requestOrigin===`http://${req.headers.host}`;
   if(!allowed)return send(403,{error:'Origem inválida.'});
   let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:['/api/public/candidatura','/api/candidates/create'].includes(url.pathname)?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  if(formService.handle({req,url,input,admin,send,clientIp}))return;
   if(require('./evaluation-insights.cjs').handle({req,url,input,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
   if(require('./candidate-unification.cjs').handle({req,url,input,admin,state,data,save:saveState,send}))return;
   if(require('./manual-candidates.cjs')({url,input,admin,state,data,dataDir,save:saveState,send}))return;
@@ -154,10 +158,16 @@ try{
  if(url.pathname==='/Configurar-Gmail'&&req.method==='GET')return send(200,fs.readFileSync(path.join(root,'configurar-gmail.html')),'text/html');
  if(url.pathname==='/api/gmail/status')return send(200,{connected:gmail.connected(),lastUpdated:data.lastGmailSync||null,updating:gmailUpdating});
  if(url.pathname==='/Modelo-Avaliacao.pdf'){res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="Avaliacao_Experiencia_Gestao_RH.pdf"'});return res.end(fs.readFileSync(path.join(root,'output/pdf/Avaliacao_Experiencia_Gestao_RH.pdf')));}
+ if(req.method==='GET'&&['/Backup-Formularios','/api/backup/antes-formularios-20261209','/api/backup/manifest-formularios-20261209'].includes(url.pathname)){
+  const folder=path.join(dataDir,'backups','antes-formularios-20261209');
+  if(url.pathname==='/Backup-Formularios')return send(200,'<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Backup anterior à atualização</title><body style="font:16px Arial;max-width:760px;margin:50px auto;padding:24px;color:#173f61"><img src="/assets/gestao-rh-logo.jpeg" width="120" alt="Gestão RH Consultoria"><h1>Backup dos dados online</h1><p>Cópia do banco e dos currículos feita em 09/12/2026, antes da publicação dos formulários. Os dados de testes locais não estão neste arquivo.</p><p><a href="/api/backup/antes-formularios-20261209">Baixar backup do banco e currículos (.tar.gz)</a></p><p><a href="/api/backup/manifest-formularios-20261209">Baixar informações e verificação SHA-256</a></p><p><a href="/Formularios">Voltar ao sistema</a></p></body></html>','text/html');
+  const manifest=url.pathname.includes('manifest-'),file=path.join(folder,manifest?'manifest.json':'banco-online.tar.gz');if(!fs.existsSync(file))return send(404,{error:'Backup indisponível.'});
+  res.writeHead(200,{'Content-Type':manifest?'application/json':'application/gzip','Content-Disposition':'attachment; filename="'+(manifest?'GestaoRH-Backup-20261209-manifest.json':'GestaoRH-Backup-20261209.tar.gz')+'"','Content-Length':fs.statSync(file).size});fs.createReadStream(file).pipe(res);return;
+ }
  if(url.pathname==='/api/state')return send(200,state);
- const panelPaths=['/candidatos','/criarselecao','/vagasabertas','/vagasfechadas','/admin','/admin/conferencia','/admin/dadosfalta','/adm/unificar'];
+ const panelPaths=['/candidatos','/criarselecao','/vagasabertas','/vagasfechadas','/admin','/admin/conferencia','/admin/dadosfalta','/adm/unificar','/formularios'];
  const panelPath=url.pathname.replace(/\/$/,'').toLowerCase();
- const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/evaluation-dashboard.js':'evaluation-dashboard.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
+ const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/evaluation-dashboard.js':'evaluation-dashboard.js','/forms-admin.js':'forms-admin.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
  send(404,{error:'Página não encontrada.'});
 }catch(e){console.error(e.message);send(500,{error:'Não foi possível concluir. Tente novamente.'});}});
 server.listen(Number(process.env.PORT)||3210,production?'0.0.0.0':'127.0.0.1',()=>{if(production){console.log('Sistema iniciado na porta '+server.address().port);return;}const link=`http://localhost:${server.address().port}/Login`;fs.writeFileSync(process.env.RH_ACCESS_FILE||path.join(root,'access.txt'),link);if(!process.env.RH_ACCESS_FILE)require('./link-panel.cjs')(link);console.log('Login: '+link);console.log('Consulta pública: http://localhost:'+server.address().port+'/Consulta');});

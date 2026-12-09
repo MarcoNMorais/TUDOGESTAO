@@ -19,9 +19,13 @@ if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidate
 if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidatesFile,'state.json':stateFile,'auth.json':authFile},'antes-unificacao-20261207');
 publicJobs.mergeCandidates(data,state);
 console.log('Dados carregados: '+data.candidates.length+' candidatos, '+state.jobs.length+' selecoes.');
+if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidatesFile,'state.json':stateFile,'auth.json':authFile,...Object.fromEntries(['forms-data.json','finance-data.json'].filter(name=>fs.existsSync(path.join(dataDir,name))).map(name=>[name,path.join(dataDir,name)]))},'antes-financeiro-codigo-20261209');
 const beforeMigration=JSON.stringify(state);hr.sync(state,data);if(JSON.stringify(state)!==beforeMigration){if(fs.existsSync(stateFile))fs.copyFileSync(stateFile,stateFile+'.before-companies.bak');fs.writeFileSync(stateFile,JSON.stringify(state,null,2));}
 if(production)require('./backup-vagas.cjs')(dataDir,{'candidates.json':candidatesFile,'state.json':stateFile,'auth.json':authFile,...(fs.existsSync(path.join(dataDir,'forms-data.json'))?{'forms-data.json':path.join(dataDir,'forms-data.json')}:{})},'antes-formularios-codigo-20261209');
 const formService=require('./forms.cjs').createService({dataDir,getState:()=>state,root});
+const financeService=require('./finance.cjs').createService({dataDir,getState:()=>state});
+const financeDesk=require('./finance-desk.cjs').createService({finance:financeService});
+const reportService=require('./management-reports.cjs').createService({getState:()=>state,getData:()=>data,forms:formService,finance:financeService});
 const attempts=new Map();
 const clientIp=req=>production&&net.isIP(req.headers['cf-connecting-ip']||'')?req.headers['cf-connecting-ip']:(req.socket.remoteAddress||'local');
 const loginAttempts=new Map(),sessions=new Map(),dummySalt=crypto.randomBytes(16);
@@ -31,11 +35,14 @@ const sessionId=req=>(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v
 const getSession=req=>{const sid=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('rh_session='))?.slice('rh_session='.length),s=sid&&sessions.get(sid);if(!s)return null;if(s.expires<=Date.now()){sessions.delete(sid);return null;}return s;};
 const stages=['Em seleção','Entrevistado','Aprovado','2ª fase','Última fase','Reprovado','Sem interesse','Contratado'];
 let gmailUpdating=false;
-function saveState(next){next._revision=(state._revision||0)+1;fs.writeFileSync(stateFile+'.tmp',JSON.stringify(next,null,2));fs.renameSync(stateFile+'.tmp',stateFile);state=next;}
+function saveState(next){for(const job of next.jobs||[])if(job.financeValue)require('./finance.cjs').cents(job.financeValue);next._revision=(state._revision||0)+1;fs.writeFileSync(stateFile+'.tmp',JSON.stringify(next,null,2));fs.renameSync(stateFile+'.tmp',stateFile);state=next;financeService.syncJobs(state);}
 function findShare(key){for(const job of state.jobs){const share=(job.shares||[]).find(s=>s.token===key&&!s.revokedAt);if(share)return {job,share};}return null;}
 const server=http.createServer(async(req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');const url=new URL(req.url,'http://localhost');const send=(status,value,type='application/json')=>{res.writeHead(status,{'Content-Type':type+'; charset=utf-8'});res.end(type==='application/json'?JSON.stringify(value):value);};
 try{
  const session=getSession(req),admin=!!session;
+ if(req.method==='GET'&&financeDesk.handle({req,url,admin,send}))return;
+ if(req.method==='GET'&&financeService.handle({req,url,admin,send}))return;
+ if(req.method==='GET'&&reportService.handle({req,url,admin,send}))return;
  if(req.method==='GET'&&formService.handle({req,url,admin,send,clientIp}))return;
  if(req.method==='GET'&&require('./evaluation-insights.cjs').handle({req,url,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
  if(req.method==='GET'&&require('./candidate-unification.cjs').handle({req,url,admin,state,data,save:saveState,send}))return;
@@ -64,6 +71,7 @@ try{
   const requestOrigin=req.headers.origin,allowed=production?origins.includes(requestOrigin)&&new URL(requestOrigin).host===req.headers.host:requestOrigin===`http://${req.headers.host}`;
   if(!allowed)return send(403,{error:'Origem inválida.'});
   let body='';const limit=['/api/import','/api/state'].includes(url.pathname)&&admin?35000000:['/api/public/candidatura','/api/candidates/create'].includes(url.pathname)?7100000:2000000;for await(const part of req){body+=part;if(body.length>limit)return send(413,{error:'Conteúdo muito grande.'});}const input=JSON.parse(body);
+  if(financeService.handle({req,url,input,admin,send}))return;
   if(formService.handle({req,url,input,admin,send,clientIp}))return;
   if(require('./evaluation-insights.cjs').handle({req,url,input,admin,state,save:saveState,send,mailReady:gmail.canSend}))return;
   if(require('./candidate-unification.cjs').handle({req,url,input,admin,state,data,save:saveState,send}))return;
@@ -136,6 +144,7 @@ try{
    return send(200,{share,path:'/Compartilhar/'+share.token});
   }
   if(url.pathname==='/api/state'){
+   try{for(const job of input.jobs||[]){if(job.financeValue)require('./finance.cjs').cents(job.financeValue);if(job.financeDueDate&&!require('./finance.cjs').validDate(job.financeDueDate))throw Error('Vencimento financeiro inválido.');}}catch(e){return send(400,{error:e.message});}
    if((input._revision||0)!==(state._revision||0))return send(409,{error:'Os dados foram alterados por outra pessoa. Atualize a página e tente novamente.'});
    if(!input.people||!Array.isArray(input.jobs)||!Array.isArray(input.companies)||!Array.isArray(input.roles))return send(400,{error:'Dados inválidos.'});
    for(const field of ['candidateOverrides','mergedCandidateIds','candidateMergeHistory','evaluationReminders'])if(state[field]!==undefined)input[field]=structuredClone(state[field]);
@@ -165,9 +174,9 @@ try{
   res.writeHead(200,{'Content-Type':manifest?'application/json':'application/gzip','Content-Disposition':'attachment; filename="'+(manifest?'GestaoRH-Backup-20261209-manifest.json':'GestaoRH-Backup-20261209.tar.gz')+'"','Content-Length':fs.statSync(file).size});fs.createReadStream(file).pipe(res);return;
  }
  if(url.pathname==='/api/state')return send(200,state);
- const panelPaths=['/candidatos','/criarselecao','/vagasabertas','/vagasfechadas','/admin','/admin/conferencia','/admin/dadosfalta','/adm/unificar','/formularios'];
+ const panelPaths=['/candidatos','/criarselecao','/vagasabertas','/vagasfechadas','/admin','/admin/conferencia','/admin/dadosfalta','/adm/unificar','/formularios','/financeiro','/financeiro/areceber','/financeiro/apagar','/financeiro/recebidos','/financeiro/pagos','/financeiro/contratos','/relatorio'];
  const panelPath=url.pathname.replace(/\/$/,'').toLowerCase();
- const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/evaluation-dashboard.js':'evaluation-dashboard.js','/forms-admin.js':'forms-admin.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
+ const files={...(panelPaths.includes(panelPath)?{[url.pathname]:'admin.html'}:{}),'/panel-routes.js':'panel-routes.js','/unification-ui.js':'unification-ui.js','/evaluation-dashboard.js':'evaluation-dashboard.js','/forms-admin.js':'forms-admin.js','/management-ui.js':'management-ui.js','/finance-desk.js':'finance-desk.js','/':'admin.html','/Empresas':'admin.html','/Empresas/':'admin.html','/companies.js':'companies.js','/admin.js':'admin.js','/identity.js':'identity.js','/auth-ui.js':'auth-ui.js','/gmail-ui.js':'gmail-ui.js'};if(files[url.pathname]){let contents=fs.readFileSync(path.join(root,files[url.pathname]));if(files[url.pathname]==='admin.html'){const encoded=JSON.stringify(data).replace(/</g,'\\u003c');contents=contents.toString('utf8').replace(/(<script[^>]*id="embedded-data"[^>]*>)[\s\S]*?(<\/script>)/,(_,open,close)=>open+encoded+close).replace('</body>','<script src="/gmail-ui.js"></script></body>');}return send(200,contents,url.pathname.endsWith('.js')?'text/javascript':'text/html');}
  send(404,{error:'Página não encontrada.'});
 }catch(e){console.error(e.message);send(500,{error:'Não foi possível concluir. Tente novamente.'});}});
 server.listen(Number(process.env.PORT)||3210,production?'0.0.0.0':'127.0.0.1',()=>{if(production){console.log('Sistema iniciado na porta '+server.address().port);return;}const link=`http://localhost:${server.address().port}/Login`;fs.writeFileSync(process.env.RH_ACCESS_FILE||path.join(root,'access.txt'),link);if(!process.env.RH_ACCESS_FILE)require('./link-panel.cjs')(link);console.log('Login: '+link);console.log('Consulta pública: http://localhost:'+server.address().port+'/Consulta');});
